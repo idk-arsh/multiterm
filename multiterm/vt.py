@@ -3,6 +3,7 @@
 Pure logic, no GUI. The renderer reads `chars`/`attrs` and `dirty`.
 """
 import re
+import unicodedata
 from collections import deque
 
 # --- attribute flags -------------------------------------------------------
@@ -22,6 +23,22 @@ _TEXT_RE = re.compile(r"[^\x00-\x1f\x7f\x9b]+")
 
 # parser states
 _GROUND, _ESC, _CSI, _OSC, _STR, _CHARSET = range(6)
+
+
+def char_width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def cell_range(chars, start, end):
+    """Expand a nonempty, half-open column range to include whole glyphs."""
+    if start < end:
+        if 0 < start < len(chars) and chars[start] == "":
+            start -= 1
+        if 0 < end < len(chars) and chars[end] == "":
+            end += 1
+    return start, end
 
 
 class Screen:
@@ -97,6 +114,8 @@ class Screen:
         for i in range(min(rows, old_rows - first)):
             src_c, src_a = old_chars[first + i], old_attrs[first + i]
             n = min(cols, len(src_c))
+            if n < len(src_c) and src_c[n] == "":
+                n -= 1  # Don't keep a leading cell without its continuation.
             self.chars[i][:n] = src_c[:n]
             self.attrs[i][:n] = src_a[:n]
         if self.alt_chars is not None:
@@ -141,28 +160,47 @@ class Screen:
         attr = self.cur_attr
         cols = self.cols
         dirty = self.dirty
+        ascii_only = s.isascii()
         for ch in s:
-            if self.pending_wrap:
+            width = 1 if ascii_only else char_width(ch)
+            if width == 0:
+                # At the margin the cursor still points at the last cell.
+                row = self.chars[self.y]
+                i = self.x if self.pending_wrap else self.x - 1
+                if i >= 0:
+                    if row[i] == "":
+                        i -= 1
+                    row[i] += ch
+                    dirty.add(self.y)
+                continue
+
+            if self.pending_wrap or self.x + width > cols:
                 if self.autowrap:
                     self.x = 0
                     self._index()
+                elif width == 2:
+                    continue  # No room for a whole glyph with wrapping off.
                 else:
                     self.x = cols - 1
                 self.pending_wrap = False
-            chars, attrs = self.chars, self.attrs
+
+            x, y = self.x, self.y
+            end = x + width
+            row, attrs = self.chars[y], self.attrs[y]
             if self.insert_mode:
-                row_c, row_a = chars[self.y], attrs[self.y]
-                row_c.insert(self.x, " ")
-                row_a.insert(self.x, attr)
-                del row_c[cols:]
-                del row_a[cols:]
-            chars[self.y][self.x] = ch
-            attrs[self.y][self.x] = attr
-            dirty.add(self.y)
-            if self.x + 1 >= cols:
+                self._ich(width)
+            elif row[x] == "" or (end < cols and row[end] == ""):
+                self._erase_cells(y, x, end)
+            row[x], attrs[x] = ch, attr
+            if width == 2:
+                # An empty continuation keeps joined text free of padding.
+                row[x + 1], attrs[x + 1] = "", attr
+            dirty.add(y)
+            if end == cols:
+                self.x = cols - 1
                 self.pending_wrap = True
             else:
-                self.x += 1
+                self.x = end
 
     def _control(self, ch):
         o = ord(ch)
@@ -510,7 +548,8 @@ class Screen:
     def _erase_cells(self, y, x0, x1):
         row_c, row_a = self.chars[y], self.attrs[y]
         blank_attr = (None, self.cur_attr[1], 0)
-        for x in range(max(0, x0), min(self.cols, x1)):
+        x0, x1 = cell_range(row_c, max(0, x0), min(self.cols, x1))
+        for x in range(x0, x1):
             row_c[x] = " "
             row_a[x] = blank_attr
         self.dirty.add(y)
@@ -541,9 +580,17 @@ class Screen:
             self._erase_cells(self.y, 0, self.cols)
         self.pending_wrap = False
 
+    def _clear_split(self, x):
+        # Shifts only break pairs at the two edges of the moved slice.
+        if 0 < x < self.cols and self.chars[self.y][x] == "":
+            self._erase_cells(self.y, x - 1, x + 1)
+
     def _ich(self, n):
         row_c, row_a = self.chars[self.y], self.attrs[self.y]
-        for _ in range(min(n, self.cols - self.x)):
+        n = min(n, self.cols - self.x)
+        self._clear_split(self.x)
+        self._clear_split(self.cols - n)
+        for _ in range(n):
             row_c.insert(self.x, " ")
             row_a.insert(self.x, DEF_ATTR)
         del row_c[self.cols:]
@@ -552,7 +599,10 @@ class Screen:
 
     def _dch(self, n):
         row_c, row_a = self.chars[self.y], self.attrs[self.y]
-        for _ in range(min(n, self.cols - self.x)):
+        n = min(n, self.cols - self.x)
+        self._clear_split(self.x)
+        self._clear_split(self.x + n)
+        for _ in range(n):
             del row_c[self.x]
             del row_a[self.x]
             row_c.append(" ")

@@ -2,6 +2,7 @@
 output, exercises layout / broadcast / tabs, then closes.
 
 Run: python tests\\test_gui.py
+Wide text only (no shells): python tests\\test_gui.py --wide
 """
 import os
 import sys
@@ -12,7 +13,6 @@ os.environ["MULTITERM_TEST"] = "1"       # never persist settings from tests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from multiterm import ui as _ui                        # noqa: E402
-from multiterm.app import App                          # noqa: E402
 
 FAILED = []
 
@@ -46,8 +46,71 @@ def text_of(pane):
     return pane.session.screen.all_text()
 
 
+def check_wide_text(root):
+    """Use a real canvas, with no application, shell or system clipboard."""
+    from types import SimpleNamespace
+    from multiterm import widget
+    from multiterm.vt import Screen
+
+    screen = Screen(12, 2)
+    session = SimpleNamespace(screen=screen, resize=screen.resize, is_alive=lambda: True)
+    view = widget.TerminalView(root, session, {})
+    canvas = view.canvas
+    copied = []
+    view.clipboard_clear = copied.clear
+    view.clipboard_append = copied.append
+    try:
+        screen.feed("A日Be\u0301本Z")
+        view.render(force=True)
+        glyphs = [(canvas.itemcget(item, "text").rstrip(), canvas.coords(item)[0])
+                  for item in canvas.find_withtag("r0") if canvas.type(item) == "text"]
+        expected = zip(["A", "日", "B", "e\u0301", "本", "Z"], [0, 1, 3, 4, 5, 7])
+        check("wide text keeps the next glyph on the grid",
+              glyphs == [(ch, widget.PAD_X + col * view.cw) for ch, col in expected],
+              glyphs)
+
+        screen.feed("\x1b[3G")
+        view._focused = True
+        view.render()
+        xs = canvas.coords(view._cursor_items[0])[::2]
+        check("cursor on a continuation covers both cells",
+              (min(xs), max(xs)) == (widget.PAD_X + view.cw, widget.PAD_X + 3 * view.cw),
+              xs)
+
+        view.sel_anchor, view.sel_head = (0, 1), (0, 3)
+        check("copy a wide glyph once", view.copy() and copied == ["日"], copied)
+        view.sel_anchor, view.sel_head = (0, 3), (0, 2)
+        view.render()
+        rects = [canvas.coords(item) for item in canvas.find_withtag("r0")
+                 if canvas.type(item) == "rectangle"]
+        check("selecting the trailing half covers the glyph",
+              view.selected_text() == "日" and len(rects) == 1 and
+              rects[0][::2] == [widget.PAD_X + view.cw, widget.PAD_X + 3 * view.cw],
+              rects)
+        view.find_query = "Be\u0301本"
+        view._run_find()
+        check("find uses cell columns", view.matches == {0: [(3, 7)]}, view.matches)
+    finally:
+        view.destroy()
+
+
 def main():
+    if "--wide" in sys.argv:
+        import tkinter as tk
+        from multiterm import widget
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            _ui.init(root)
+            widget.apply_scale()
+            check_wide_text(root)
+        finally:
+            root.destroy()
+        return int(bool(FAILED))
+
+    from multiterm.app import App
     app = App()
+    check_wide_text(app)
     app.geometry("1200x760")
     pump(app, 1.5)
 
