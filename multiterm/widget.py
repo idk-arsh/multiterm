@@ -11,7 +11,7 @@ import tkinter.font as tkfont
 from . import gfx, theme, ui
 from .theme import UI, mix
 from .vt import (F_BOLD, F_DIM, F_HIDDEN, F_ITALIC, F_REVERSE, F_STRIKE,
-                 F_UNDER)
+                 F_UNDER, cell_range)
 
 CTRL = 0x0004
 SHIFT = 0x0001
@@ -266,6 +266,8 @@ class TerminalView(tk.Frame):
                 start = x0 if line_idx == y0 else 0
                 end = x1 if line_idx == y1 else cols
                 if start < end:
+                    chars = self.session.screen.line(line_idx)[0]
+                    start, end = cell_range(chars, start, end)
                     styles = [ST_NORMAL] * cols
                     for i in range(max(0, start), min(cols, end)):
                         styles[i] = ST_SEL
@@ -326,6 +328,9 @@ class TerminalView(tk.Frame):
 
         for i in todo:
             idx = first + i
+            if i == scr.y:
+                # Keep a stationary cursor above the repainted row.
+                self._last_cursor = None
             line_chars, line_attrs = scr.line(idx)
             self._draw_row(i, line_chars, line_attrs,
                            self._row_styles(idx, len(line_chars)),
@@ -365,10 +370,17 @@ class TerminalView(tk.Frame):
             attr = attrs[i]
             style = styles[i] if i < ns else ST_NORMAL
             j = i + 1
-            while j < n:
-                if attrs[j] != attr or (styles[j] if j < ns else ST_NORMAL) != style:
-                    break
+            # A fallback font's advance need not match the grid. Give wide
+            # and combined glyphs their own origin, keeping plain runs batched.
+            if j < n and chars[j] == "":
                 j += 1
+            elif len(chars[i]) == 1:
+                while j < n:
+                    if len(chars[j]) != 1 or (j + 1 < n and chars[j + 1] == ""):
+                        break
+                    if attrs[j] != attr or (styles[j] if j < ns else ST_NORMAL) != style:
+                        break
+                    j += 1
             f, b = self._resolve(attr, style)
             x0 = PAD_X + i * self.cw
             x1 = PAD_X + j * self.cw
@@ -392,7 +404,9 @@ class TerminalView(tk.Frame):
         show = (scr.cursor_visible and self.view_offset == 0
                 and self.session.is_alive() and scr.y < rows
                 and (self.blink_on or not self._focused))
-        state = (show, scr.x, scr.y, self._focused)
+        chars = scr.chars[scr.y]
+        start, end = cell_range(chars, scr.x, scr.x + 1)
+        state = (show, start, end, scr.y, self._focused, chars[start])
         if state == self._last_cursor:
             return
         self._last_cursor = state
@@ -401,18 +415,18 @@ class TerminalView(tk.Frame):
         self._cursor_items = ()
         if not show:
             return
-        x0 = PAD_X + scr.x * self.cw
+        x0 = PAD_X + start * self.cw
         y0 = PAD_Y + scr.y * self.ch
-        x1, y1 = x0 + self.cw, y0 + self.ch
+        x1, y1 = PAD_X + end * self.cw, y0 + self.ch
         if self._focused:
             rect = gfx.round_rect(c, x0, y0, x1, y1, 2,
                                   fill=self.cursor_color, outline="")
             items = [rect]
-            ch = scr.chars[scr.y][scr.x] if scr.x < scr.cols else " "
+            ch = chars[start]
             if ch.strip():
+                font = self._font_for(scr.attrs[scr.y][start][2])
                 items.append(c.create_text(x0, y0 + self.text_dy, text=ch,
-                                           anchor="nw", fill=self.bg,
-                                           font=self.font))
+                                           anchor="nw", fill=self.bg, font=font))
             self._cursor_items = tuple(items)
         else:
             self._cursor_items = (gfx.round_rect(
@@ -535,18 +549,24 @@ class TerminalView(tk.Frame):
             return
         scr = self.session.screen
         for idx in range(scr.total_lines()):
-            text = "".join(scr.line(idx)[0]).lower()
-            start = 0
+            chars = scr.line(idx)[0]
+            text = "".join(chars).lower()
+            pos = text.find(q)
+            if pos < 0:
+                continue
+            # Continuations contribute no characters; a combined cell may
+            # contribute several. Only build the map for matching rows.
+            columns = range(len(text)) if text.isascii() else [
+                col for col, ch in enumerate(chars) for _ in ch.lower()
+            ]
             hits = []
-            while True:
-                pos = text.find(q, start)
-                if pos < 0:
-                    break
-                hits.append((pos, pos + len(q)))
-                self.match_list.append((idx, pos))
-                start = pos + max(1, len(q))
-            if hits:
-                self.matches[idx] = hits
+            while pos >= 0:
+                end = pos + len(q)
+                a, b = cell_range(chars, columns[pos], columns[end - 1] + 1)
+                hits.append((a, b))
+                self.match_list.append((idx, a))
+                pos = text.find(q, end)
+            self.matches[idx] = hits
         if self.match_list:
             self.match_pos = len(self.match_list) - 1
             self._reveal_match()
@@ -665,7 +685,8 @@ class TerminalView(tk.Frame):
         chars = self.session.screen.line(idx)[0]
         if col >= len(chars):
             return "break"
-        stop = " \t\"'`()[]{}<>|;:,"
+        # String membership would treat an empty continuation as a word break.
+        stop = set(" \t\"'`()[]{}<>|;:,")
         a = b = col
         while a > 0 and chars[a - 1] not in stop:
             a -= 1
@@ -699,6 +720,7 @@ class TerminalView(tk.Frame):
             chars = scr.line(idx)[0]
             s = x0 if idx == y0 else 0
             e = x1 if idx == y1 else len(chars)
+            s, e = cell_range(chars, s, e)
             out.append("".join(chars[s:e]).rstrip())
         return "\n".join(out)
 

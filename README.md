@@ -152,12 +152,16 @@ packaged app starts and is immediately torn down with
 run_tests.bat
 ```
 
-- `tests/test_vt.py`: 41 parser checks, including the exact ConPTY handshake.
+- `tests/test_vt.py`: 64 parser checks, including wide cells, combining marks
+  and the exact ConPTY handshake.
 - `tests/test_live.py`: spawns real shells and drives them concurrently.
 - `tests/test_gui.py`: drives the real window. Typing, broadcast, layouts,
   divider dragging, find, workspaces, startup commands, plus checks that no
   text is clipped by its surface and no header label runs under a control.
   Run it with `MULTITERM_UI_SCALE=1.5` to simulate a 150% display.
+  Use `python tests/test_gui.py --wide` to check wide text, cursor positioning,
+  selection, copying and find on a Tk canvas without starting a shell or
+  touching the system clipboard.
 - `tests/bench_render.py`: frame-time benchmark with four panes streaming.
 
 ## Logs
@@ -169,13 +173,13 @@ backlog at the time. Help > Copy diagnostics puts a summary on the clipboard.
 ## Known limits
 
 - Windows only. It is built on ConPTY and there is no plan to abstract that.
-- Wide (CJK) characters are treated as single cells ([#2](https://github.com/idk-arsh/multiterm/issues/2)).
+- Wide and fullwidth characters use two cells, and combining marks attach
+  to the previous cell. Joined emoji sequences can still span multiple glyphs.
 - No mouse reporting to applications, so vim and similar are keyboard only ([#1](https://github.com/idk-arsh/multiterm/issues/1)).
 - Resizing truncates or pads lines rather than reflowing them ([#4](https://github.com/idk-arsh/multiterm/issues/4)).
 - Twelve panes per tab.
 
-Those three are open as good first issues, with a plan in each, if you want
-to take one.
+The mouse reporting and reflow issues each have a plan if you want to take one.
 
 ## Contributing
 

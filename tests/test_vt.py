@@ -49,6 +49,78 @@ def t_no_wrap_at_edge():
     check("deferred wrap keeps row", (line(s, 0), s.y), ("abcde", 0))
 
 
+def t_wide_cells():
+    s = Screen(12, 2)
+    s.feed("日本")
+    check("wide cursor", s.x, 4)
+    s.feed("🚀Ａ!")
+    check("wide and fullwidth cells", s.chars[0][:9],
+          ["日", "", "本", "", "🚀", "", "Ａ", "", "!"])
+    check("plain text has no padding cells", line(s, 0), "日本🚀Ａ!")
+
+
+def t_wide_wrap():
+    s = Screen(5, 2)
+    s.feed("abcd日")
+    check("wide wraps before last column", (line(s, 0), line(s, 1), s.x),
+          ("abcd", "日", 2))
+    s.feed("aカ")
+    check("wide at edge waits", (s.x, s.y, s.pending_wrap), (4, 1, True))
+    s.feed("\u3099")  # Combining dakuten also has East Asian Width W.
+    check("mark at edge stays on wide base", s.chars[1][3:], ["カ\u3099", ""])
+    s.feed("Z")
+    check("scroll after edge", s.all_text(), "abcd\n日aカ\u3099\nZ")
+    s = Screen(4, 2)
+    s.feed("\x1b[?7labc日")
+    check("no half glyph with wrap disabled", (line(s, 0), s.y), ("abc", 0))
+
+
+def t_combining():
+    s = Screen(6, 2)
+    s.feed("\x1b[31me")
+    s.dirty.clear()
+    s.feed("\x1b[0m\u0301\u0327")
+    check("marks across feeds", (s.chars[0][0], s.x, s.attrs[0][0][0]),
+          ("e\u0301\u0327", 1, 1))
+    check("mark repaints its row", s.dirty, {0})
+    s.feed("12345\u0301")
+    check("mark before deferred wrap", (s.y, line(s, 0)),
+          (0, "e\u0301\u0327" + "12345\u0301"))
+
+
+def t_wide_edit():
+    s = Screen(8, 2)
+    s.feed("A\x1b[31m日\x1b[0mB")
+    check("both cells styled", [a[0] for a in s.attrs[0][:4]], [None, 1, 1, None])
+    s.feed("\x1b[3GX")
+    check("overwrite trailing half", line(s, 0), "A XB")
+    check("cleared half loses colour", s.attrs[0][1][0], None)
+    s.feed("\r日本!\x1b[2G語")
+    check("overlap two wide pairs", s.chars[0][:5], [" ", "語", "", " ", "!"])
+    s.feed("\x1b[3G\x1b[X")
+    check("erase trailing half", line(s, 0), "    !")
+    s.feed("\rA日本B\x1b[2G\x1b[P")
+    check("delete leading half", s.chars[0][:5], ["A", " ", "本", "", "B"])
+    s.feed("\x1b[4G\x1b[@")
+    check("insert inside a pair", line(s, 0), "A    B")
+    s.feed("\r\x1b[KA日B\x1b[3G\x1b[P")
+    check("delete trailing half", line(s, 0), "A B")
+    s.feed("\rA日B\x1b[2GX")
+    check("overwrite leading half", line(s, 0), "AX B")
+
+
+def t_wide_truncation():
+    s = Screen(6, 2)
+    s.feed("ab日本\r\x1b[@")
+    check("insertion clips whole glyph", s.chars[0], [" ", "a", "b", "日", "", " "])
+    s.feed("\x1b[4h語")
+    check("insert mode shifts by two", s.chars[0], ["語", "", " ", "a", "b", " "])
+    s.resize(4, 2)
+    s.feed("\x1b[4l\rA日")
+    s.resize(2, 2)
+    check("resize clears clipped glyph", s.chars[0], ["A", " "])
+
+
 def t_cup_and_erase():
     s = Screen(10, 3)
     s.feed("xxxxxxxxxx\r\nyyyyyyyyyy")
